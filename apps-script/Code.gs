@@ -204,41 +204,45 @@ function json_(obj) {
 function setup() {
   Logger.log('Baris data: ' + readLogs_().length);
   Logger.log('Folder upload: ' + uploadFolder_().getUrl());
-  Logger.log('Server login: ' + UrlFetchApp.fetch(LOGIN_URL).getContentText());
 }
 
 /* ---------------- Admin ---------------- */
 
 // Login dan daftar admin memakai server Dashboard Peminjaman (ADMIN_EMAILS di proyek "Kirim Pesan").
-const LOGIN_URL = 'https://script.google.com/macros/s/AKfycbz4qwtpcKktiiCMB80yqnFrCMUS3luu2zx1TR0NQiB62OrGSeQbO3zzLeWaJgepmutW-g/exec';
+// Server itu menerbitkan tiket bertanda tangan RSA; di sini cukup diperiksa dengan kunci publiknya.
+const KUNCI_PUBLIK = 'bbc619589e2bc2e061ff670b07940fd0a0dd63f445d813ceb3f99f29cc4c458a0de64f288a3d96adb7a239aad31586d4e86ca81474bfba739413bd363588c5abafb5e2bc3c6524a4d41ba7e2705b91847f069cc0adc4be719394d6c4cfc445a35dae6c3157b7772fad26d2d205749cd9b7df51aae598c9208ce3742838f6866273570c96a15167939629c43175d4105fe01f0f49c6e296e5e491c8922cc38639b6e0622e79d42cf33556c6d95820d8fa1f80593e87576f323a968e1e3154387003bbebf31032c0d31211979c91423a19bac7d453008a4dd9c12cd70aa86b5f47f76ef9b67adf0ccabdbbed459de0a5a821dec5fdd1a007568c2726d0871b3abd';
 const ADMIN_ACTIONS = { adminList: adminList_, adminSave: adminSave_, adminDelete: adminDelete_ };
 
-function wajibAdmin_(token) {
+function wajibAdmin_(tiket) {
   const gagal = function () {
     const err = new Error('Sesi berakhir. Silakan masuk kembali.');
     err.kode = 'AUTH';
     return err;
   };
-  if (typeof token !== 'string' || !token || token.length > 200) throw gagal();
-  const cache = CacheService.getScriptCache();
-  const kunci = 'adm_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
-  const tersimpan = cache.get(kunci);
-  if (tersimpan) return tersimpan;
+  const bagian = typeof tiket === 'string' && tiket.length < 2000 ? tiket.split('.') : [];
+  if (bagian.length !== 2 || !/^[0-9a-f]{1,512}$/.test(bagian[1])) throw gagal();
+  const n = BigInt('0x' + KUNCI_PUBLIK), ttd = BigInt('0x' + bagian[1]);
+  if (ttd >= n || pangkatMod_(ttd, BigInt(65537), n).toString(16).padStart(512, '0') !== polaTandaTangan_(bagian[0])) throw gagal();
+  const isi = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(bagian[0])).getDataAsString());
+  if (isi.untuk !== 'pc-lab' || !(isi.exp > Date.now())) throw gagal();
+  return isi.email;
+}
 
-  let j = null;
-  try {
-    j = JSON.parse(UrlFetchApp.fetch(LOGIN_URL, {
-      method: 'post', contentType: 'text/plain', muteHttpExceptions: true,
-      payload: JSON.stringify({ action: 'cekSesi', token: token })
-    }).getContentText());
-  } catch (e) {
-    console.error('Server login: ' + e.message);
-    throw new Error('Server login tidak merespons. Coba kembali.');
-  }
-  if (j.code === 'AUTH') throw gagal();
-  if (j.status !== 'success' || !j.data || !j.data.email) throw new Error('Server login tidak merespons. Coba kembali.');
-  cache.put(kunci, j.data.email, 300);
-  return j.data.email;
+function sha256Hex_(teks) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, teks, Utilities.Charset.UTF_8)
+    .map(b => ('0' + (b & 255).toString(16)).slice(-2)).join('');
+}
+
+function pangkatMod_(dasar, pangkat, n) {
+  const nol = BigInt(0), satu = BigInt(1);
+  let hasil = satu, b = dasar % n, e = pangkat;
+  while (e > nol) { if (e & satu) hasil = hasil * b % n; b = b * b % n; e >>= satu; }
+  return hasil;
+}
+
+// Pola PKCS#1 v1.5 SHA-256 untuk kunci 2048 bit.
+function polaTandaTangan_(teks) {
+  return '0001' + 'ff'.repeat(202) + '00' + '3031300d060960864801650304020105000420' + sha256Hex_(teks);
 }
 
 function kunciBaris_(r) {
